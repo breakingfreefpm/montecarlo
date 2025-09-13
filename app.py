@@ -1,26 +1,39 @@
 # -*- coding: utf-8 -*-
 """
-個人化的蒙地卡羅金融模擬器 (V7 - 格式化修正版)
+個人化的蒙地卡羅金融模擬器 (V9.1 - 語法修正版)
 作者：Gemini AI
 """
 import streamlit as st
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-import io
+import os
 
 # --- 1. 核心計算函數 ---
 
-def load_data(uploaded_file, assets_to_load, inflation_model, fixed_inflation_rate):
+def get_data_options(data_dir='data'):
+    """掃描指定資料夾，找出所有 .csv 檔案並生成選項字典。"""
+    options = {}
+    if not os.path.isdir(data_dir):
+        return options # 如果資料夾不存在，返回空字典
+    
+    for filename in os.listdir(data_dir):
+        if filename.endswith('.csv'):
+            # 使用檔名（不含 .csv）作為顯示名稱
+            display_name = os.path.splitext(filename)[0]
+            options[display_name] = filename
+    return options
+
+def load_data(filepath, assets_to_load, inflation_model, fixed_inflation_rate):
     """
     從上傳的檔案中載入每日價格數據，並轉換為月報酬率。
     """
     try:
-        df_daily = pd.read_csv(uploaded_file, parse_dates=['Date'], index_col='Date')
+        df_daily = pd.read_csv(filepath, parse_dates=['Date'], index_col='Date')
         
         for asset in assets_to_load:
             if asset not in df_daily.columns:
-                st.error(f"錯誤：資產 '{asset}' 在CSV檔案中找不到對應的欄位。")
+                st.error(f"錯誤：資產 '{asset}' 在檔案 '{os.path.basename(filepath)}' 中找不到。")
                 return None
 
         asset_prices = df_daily[assets_to_load]
@@ -29,7 +42,7 @@ def load_data(uploaded_file, assets_to_load, inflation_model, fixed_inflation_ra
         
         if inflation_model == 'Historical Inflation':
             if 'INFLATION' not in df_daily.columns:
-                st.error("錯誤：當使用歷史通膨時，CSV檔案中必須包含 'INFLATION' (CPI指數) 欄位。")
+                st.error("錯誤：使用歷史通膨時，CSV檔案中必須包含 'INFLATION' (CPI指數) 欄位。")
                 return None
             inflation_cpi = df_daily['INFLATION'].dropna()
             monthly_cpi = inflation_cpi.resample('ME').last()
@@ -43,7 +56,7 @@ def load_data(uploaded_file, assets_to_load, inflation_model, fixed_inflation_ra
         monthly_returns_df['INFLATION'] = monthly_inflation_returns
         monthly_returns_df = monthly_returns_df.dropna()
         
-        st.sidebar.success("數據載入並處理成功！")
+        st.sidebar.success(f"數據 '{os.path.basename(filepath)}' 載入成功！")
         return monthly_returns_df
 
     except Exception as e:
@@ -56,21 +69,16 @@ def get_bootstrap_samples(df, model, block_size, num_months):
     years = df['Year'].unique()
     
     if model == 'Single Month':
-        sampled_indices = np.random.choice(df.index, size=num_months, replace=True)
-        return df.loc[sampled_indices].copy()
+        sampled_indices = np.random.choice(df.index, size=num_months, replace=True); return df.loc[sampled_indices].copy()
 
     if model == 'Single Year':
-        num_years_to_sample = -(-num_months // 12) # Ceiling division
-        sampled_years = np.random.choice(years, size=num_years_to_sample, replace=True)
-        sampled_df = pd.concat([df[df['Year'] == year] for year in sampled_years])
-        return sampled_df.iloc[:num_months].copy()
+        num_years_to_sample = -(-num_months // 12); sampled_years = np.random.choice(years, size=num_years_to_sample, replace=True)
+        sampled_df = pd.concat([df[df['Year'] == year] for year in sampled_years]); return sampled_df.iloc[:num_months].copy()
 
     if model == 'Block of Years':
-        num_blocks_to_sample = -(-num_months // (12 * block_size)) # Ceiling division
-        possible_starts = years[:-block_size + 1] if block_size > 1 else years
+        num_blocks_to_sample = -(-num_months // (12 * block_size)); possible_starts = years[:-block_size + 1] if block_size > 1 else years
         if len(possible_starts) == 0: raise ValueError(f"區塊大小 {block_size} 大於總年數，無法抽樣。")
-        sampled_start_years = np.random.choice(possible_starts, size=num_blocks_to_sample, replace=True)
-        sampled_df = pd.DataFrame()
+        sampled_start_years = np.random.choice(possible_starts, size=num_blocks_to_sample, replace=True); sampled_df = pd.DataFrame()
         for start_year in sampled_start_years:
             block_years = range(start_year, start_year + block_size); block_df = df[df['Year'].isin(block_years)]; sampled_df = pd.concat([sampled_df, block_df])
         return sampled_df.iloc[:num_months].copy()
@@ -79,22 +87,16 @@ def get_bootstrap_samples(df, model, block_size, num_months):
 
 def run_single_simulation(df_path, assets, weights, initial_amount, cashflow_mode, cashflow_amount, cashflow_freq, is_inflation_adj, rebal_freq):
     """執行單次模擬並返回包含所有指標的字典"""
-    portfolio_history = [initial_amount]
-    portfolio_ex_cashflow_history = [initial_amount]
-    asset_values = {asset: initial_amount * weight for asset, weight in zip(assets, weights)}
-    path_monthly_returns, path_monthly_inflation = [], []
-    current_cashflow_amount = cashflow_amount
+    portfolio_history = [initial_amount]; portfolio_ex_cashflow_history = [initial_amount]; asset_values = {asset: initial_amount * weight for asset, weight in zip(assets, weights)}
+    path_monthly_returns, path_monthly_inflation = [], []; current_cashflow_amount = cashflow_amount
     if cashflow_mode == 'withdraw_fixed_percentage': current_cashflow_amount = cashflow_amount / 100.0
     
     num_months = df_path.shape[0]
     for month in range(num_months):
         total_value_before_growth = sum(asset_values.values())
         if total_value_before_growth <= 0:
-            remaining_months = num_months - month
-            portfolio_history.extend([0] * remaining_months)
-            portfolio_ex_cashflow_history.extend([portfolio_ex_cashflow_history[-1]] * remaining_months)
-            path_monthly_returns.extend([-1] * remaining_months) # Use -1 to represent total loss
-            path_monthly_inflation.extend([path_monthly_inflation[-1] if path_monthly_inflation else 0] * remaining_months)
+            remaining_months = num_months - month; portfolio_history.extend([0] * remaining_months); portfolio_ex_cashflow_history.extend([portfolio_ex_cashflow_history[-1]] * remaining_months)
+            path_monthly_returns.extend([-1] * remaining_months); path_monthly_inflation.extend([path_monthly_inflation[-1] if path_monthly_inflation else 0] * remaining_months)
             break
         
         weighted_return = 0
@@ -103,22 +105,18 @@ def run_single_simulation(df_path, assets, weights, initial_amount, cashflow_mod
                 proportion = asset_values[asset] / total_value_before_growth
                 weighted_return += proportion * df_path[asset].iloc[month]
         
-        path_monthly_returns.append(weighted_return)
-        path_monthly_inflation.append(df_path['INFLATION'].iloc[month])
+        path_monthly_returns.append(weighted_return); path_monthly_inflation.append(df_path['INFLATION'].iloc[month])
         portfolio_ex_cashflow_history.append(portfolio_ex_cashflow_history[-1] * (1 + weighted_return))
         for asset in assets: asset_values[asset] *= (1 + df_path[asset].iloc[month])
         
         is_cashflow_month = (cashflow_freq == 'Annually' and (month + 1) % 12 == 0) or (cashflow_freq == 'Monthly')
         if cashflow_mode != 'none' and is_cashflow_month:
-            total_value_before_cashflow = sum(asset_values.values())
-            cashflow_this_period = 0
+            total_value_before_cashflow = sum(asset_values.values()); cashflow_this_period = 0
             if cashflow_mode == 'contribute_fixed': cashflow_this_period = -current_cashflow_amount
             elif cashflow_mode == 'withdraw_fixed_amount': cashflow_this_period = current_cashflow_amount
             elif cashflow_mode == 'withdraw_fixed_percentage':
-                annual_rate = current_cashflow_amount
-                monthly_rate = annual_rate / 12.0
-                period_rate = annual_rate if cashflow_freq == 'Annually' else monthly_rate
-                cashflow_this_period = total_value_before_cashflow * period_rate
+                annual_rate = current_cashflow_amount; monthly_rate = annual_rate / 12.0
+                period_rate = annual_rate if cashflow_freq == 'Annually' else monthly_rate; cashflow_this_period = total_value_before_cashflow * period_rate
             if total_value_before_cashflow > 0:
                 for asset in assets:
                     proportion = asset_values[asset] / total_value_before_cashflow
@@ -135,10 +133,8 @@ def run_single_simulation(df_path, assets, weights, initial_amount, cashflow_mod
         
         portfolio_history.append(sum(asset_values.values()))
         
-    portfolio_history = np.array(portfolio_history)
-    portfolio_ex_cashflow_history = np.array(portfolio_ex_cashflow_history)
-    path_monthly_returns = np.array(path_monthly_returns)
-    path_monthly_inflation = np.array(path_monthly_inflation)
+    portfolio_history = np.array(portfolio_history); portfolio_ex_cashflow_history = np.array(portfolio_ex_cashflow_history)
+    path_monthly_returns = np.array(path_monthly_returns); path_monthly_inflation = np.array(path_monthly_inflation)
     
     years = len(path_monthly_returns) / 12.0
     nominal_cagr = (portfolio_history[-1] / portfolio_history[0])**(1/years) - 1 if portfolio_history[0] > 0 and portfolio_history[-1] > 0 else -1
@@ -215,11 +211,20 @@ st.set_page_config(layout="wide", page_title="蒙地卡羅金融模擬器")
 st.title('📈 個人化蒙地卡羅金融模擬器')
 
 st.sidebar.header('使用者設定')
-uploaded_file = st.sidebar.file_uploader("1. 上傳您的每日價格 CSV 檔案", type=['csv'])
+
+DATA_OPTIONS = get_data_options()
+
+if not DATA_OPTIONS:
+    st.error("錯誤：在 'data' 資料夾中找不到任何 .csv 檔案。請先新增數據檔案。")
+    st.stop()
+
+selected_display_name = st.sidebar.selectbox("1. 選擇主要歷史數據", options=list(DATA_OPTIONS.keys()))
+selected_filename = DATA_OPTIONS[selected_display_name]
+
 st.sidebar.subheader('2. 投資組合設定')
-asset1_name = st.sidebar.text_input('資產1名稱', value='TQQQ_Synth')
+asset1_name = st.sidebar.text_input('資產1名稱 (需與CSV欄位名對應)', value=selected_display_name)
 asset1_alloc = st.sidebar.slider(f'{asset1_name} 比例', 0.0, 1.0, 0.6, 0.05)
-asset2_name = st.sidebar.text_input('資產2名稱', value='CASH')
+asset2_name = st.sidebar.text_input('資產2名稱 (需與CSV欄位名對應)', value='CASH')
 st.sidebar.write(f"{asset2_name} 比例: {1.0 - asset1_alloc:.2%}")
 PORTFOLIO_ALLOCATION = {asset1_name: asset1_alloc, asset2_name: 1.0 - asset1_alloc}
 RISK_FREE_ASSET = st.sidebar.text_input('無風險資產名稱 (用於計算Sharpe Ratio)', value='CASH')
@@ -245,13 +250,15 @@ run_button = st.sidebar.button('🚀 開始執行模擬')
 
 # --- 3. 主畫面顯示與執行邏輯 ---
 if run_button:
-    if uploaded_file is not None:
+    file_path = os.path.join('data', selected_filename)
+    
+    if os.path.exists(file_path):
         with st.spinner('模擬進行中... 這可能需要數分鐘，請稍候...'):
             assets_in_portfolio = list(PORTFOLIO_ALLOCATION.keys())
             assets_to_load = assets_in_portfolio.copy()
             if RISK_FREE_ASSET not in assets_to_load: assets_to_load.append(RISK_FREE_ASSET)
             
-            hist_monthly_returns = load_data(uploaded_file, assets_to_load, INFLATION_MODEL, FIXED_INFLATION_RATE)
+            hist_monthly_returns = load_data(file_path, assets_to_load, INFLATION_MODEL, FIXED_INFLATION_RATE)
 
             if hist_monthly_returns is not None and not hist_monthly_returns.empty:
                 risk_free_rate_monthly = hist_monthly_returns[RISK_FREE_ASSET].mean()
@@ -286,18 +293,11 @@ if run_button:
                 
                 st.subheader('績效摘要 (Performance Summary)')
                 
-                # --- ⭐ 錯誤修正處 START ⭐ ---
-                # 使用更穩定、清晰的寫法來格式化表格
                 styler = summary_df.style
-                # 預設格式 (例如 Sharpe Ratio)
                 styler.format("{:,.2f}")
-                # 百分比格式
                 styler.format("{:.2%}", subset=pd.IndexSlice[summary_df.index.str.contains('Rate|Return|Volatility|Drawdown', case=False, na=False), :])
-                # 貨幣格式
                 styler.format("${:,.0f}", subset=pd.IndexSlice[summary_df.index.str.contains('Balance', case=False, na=False), :])
-                
                 st.dataframe(styler)
-                # --- ⭐ 錯誤修正處 END ⭐ ---
 
                 st.text(survival_text)
                 
@@ -305,24 +305,20 @@ if run_button:
                 fig, ax = plt.subplots(figsize=(12, 8))
                 if all_paths_np.size > 0:
                     time_points = range(all_paths_np.shape[1])
-                    p10 = np.percentile(all_paths_np, 10, axis=0)
-                    p25 = np.percentile(all_paths_np, 25, axis=0)
-                    p50 = np.percentile(all_paths_np, 50, axis=0)
-                    p75 = np.percentile(all_paths_np, 75, axis=0)
-                    p90 = np.percentile(all_paths_np, 90, axis=0)
+                    p10, p25, p50, p75, p90 = np.percentile(all_paths_np, [10, 25, 50, 75, 90], axis=0)
                     
                     ax.fill_between(time_points, p10, p90, color='red', alpha=0.3, label='10th-90th Percentile')
                     ax.fill_between(time_points, p25, p75, color='orange', alpha=0.5, label='25th-75th Percentile')
                     ax.plot(time_points, p50, color='blue', label='50th Percentile (Median)')
                     
-                    ax.set_title('蒙地卡羅模擬結果')
-                    ax.set_xlabel('月')
-                    ax.set_ylabel('投資組合價值 ($)')
-                    ax.grid(True)
-                    ax.legend()
+                    ax.set_title('蒙地卡羅模擬結果'); ax.set_xlabel('月'); ax.set_ylabel('投資組合價值 ($)')
+                    ax.grid(True); ax.legend()
                     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, p: f'${x:,.0f}'))
                     st.pyplot(fig)
     else:
-        st.error('請先上傳 CSV 檔案！')
+        st.error(f"找不到名為 '{selected_filename}' 的數據檔案，請確認您的 'data' 資料夾中包含此檔案。")
 else:
-    st.info('請在左側側邊欄設定所有參數，並上傳數據檔案，然後點擊 "開始執行模擬"。')
+    if DATA_OPTIONS:
+        st.info('請在左側側邊欄設定所有參數，選擇一個歷史數據，然後點擊 "開始執行模擬"。')
+    else:
+        st.warning("應用程式已準備就緒，但您尚未在 'data' 資料夾中提供任何 .csv 數據檔案。")
